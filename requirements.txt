@@ -1,0 +1,13 @@
+jupyterlab
+nbformat
+nbclient
+nbconvert
+ipykernel
+numpy
+pandas
+scipy
+scikit-learn
+statsmodels
+matplotlib
+requests
+tqdm
