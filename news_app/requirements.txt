@@ -1,0 +1,7 @@
+streamlit==1.68.0
+trafilatura==2.4.0
+scikit-learn==1.9.1
+requests==2.34.2
+urllib3==2.8.0
+certifi==2026.11.20
+lxml==6.2.1
