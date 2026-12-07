@@ -318,3 +318,262 @@ def collect_articles(candidates, cached_reader, *, limit=12):
     return list({item.url: item for item in reversed(results)}.values())[::-1]
 
 
+# Publisher feeds and news indexes
+
+GDELT = "https://api.gdeltproject.org/api/v2/doc/doc"
+BING_NEWS = "https://www.bing.com/news/search"
+STOP = set("a an are as at be been by did do does for from has have how in is it of on or that the this to was were what when where which who will with would".split())
+SEARCH_STOP = set("about after before into never not over than their them then they through".split())
+GDELT_LOCK = Lock()
+GD_NOT_BEFORE = 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class Outlet:
+    domains: tuple[str, ...]
+    feeds: tuple[str, ...]
+
+
+OUTLETS = {
+    "CBC News": Outlet(("cbc.ca",), (
+        "https://www.cbc.ca/webfeed/rss/rss-canada",
+        "https://www.cbc.ca/webfeed/rss/rss-topstories",
+    )),
+    "CTV News": Outlet(("ctvnews.ca",), (
+        "https://www.ctvnews.ca/arc/outboundfeeds/rss/?outputType=xml",
+        "https://www.ctvnews.ca/arc/outboundfeeds/rss/category/canada/?outputType=xml",
+    )),
+    "Global News": Outlet(("globalnews.ca",), (
+        "https://globalnews.ca/feed/",
+        "https://globalnews.ca/canada/feed/",
+        "https://globalnews.ca/bc/feed/",
+    )),
+    "CityNews": Outlet(("citynews.ca",), (
+        "https://toronto.citynews.ca/feed/",
+        "https://vancouver.citynews.ca/feed/",
+    )),
+    "BBC News": Outlet(("bbc.com", "bbc.co.uk"), (
+        "https://feeds.bbci.co.uk/news/rss.xml",
+        "https://feeds.bbci.co.uk/news/world/rss.xml",
+        "https://feeds.bbci.co.uk/news/technology/rss.xml",
+    )),
+    "The Guardian": Outlet(("theguardian.com",), (
+        "https://www.theguardian.com/world/rss",
+        "https://www.theguardian.com/technology/rss",
+        "https://www.theguardian.com/business/rss",
+    )),
+    "Al Jazeera": Outlet(("aljazeera.com",), (
+        "https://www.aljazeera.com/xml/rss/all.xml",
+    )),
+    "NPR": Outlet(("npr.org",), (
+        "https://feeds.npr.org/1001/rss.xml",
+        "https://feeds.npr.org/1004/rss.xml",
+    )),
+    "PBS News": Outlet(("pbs.org",), (
+        "https://www.pbs.org/newshour/feeds/rss/headlines",
+        "https://www.pbs.org/newshour/feeds/rss/world",
+    )),
+    "ABC News": Outlet(("abcnews.com", "abcnews.go.com"), (
+        "https://abcnews.go.com/abcnews/topstories",
+        "https://abcnews.go.com/abcnews/internationalheadlines",
+    )),
+}
+
+
+@dataclass(slots=True)
+class Discovery:
+    links: list[tuple[str, str]]
+    detail: str = ""
+    unavailable_outlets: frozenset[str] = frozenset()
+
+
+def outlet_name(url):
+    host = (urlsplit(url).hostname or "").lower().rstrip(".")
+    return next((
+        name for name, outlet in OUTLETS.items()
+        if any(host == domain or host.endswith(f".{domain}") for domain in outlet.domains)
+    ), None)
+
+
+def terms(text):
+    words = re.findall(r"[A-Za-z][A-Za-z0-9'-]{2,}", text.casefold())
+    return list(dict.fromkeys(word for word in words if word not in STOP))
+
+
+def search_terms(text):
+    # Keep the full claim for Qwen. Search for the topic and retrieve either side.
+    words = terms(text.replace("’", "'").replace("-", " "))
+    return list(dict.fromkeys(word.removesuffix("'s") for word in words if word not in SEARCH_STOP))
+
+
+def domain_filter(outlets, operator):
+    domains = [f"{operator}:{domain}" for name in outlets for domain in OUTLETS[name].domains]
+    return domains[0] if len(domains) == 1 else f"({' OR '.join(domains)})"
+
+
+def gdelt_search(query, outlets):
+    global GD_NOT_BEFORE
+    with GDELT_LOCK:
+        if monotonic() < GD_NOT_BEFORE:
+            return [], "Searched recent publisher feeds."
+        GD_NOT_BEFORE = monotonic() + 6
+    try:
+        response = requests.get(GDELT, params={
+            "query": f"{query} {domain_filter(outlets, 'domain')} sourcelang:english",
+            "mode": "artlist", "format": "json", "maxrecords": 60,
+            "timespan": "30d", "sort": "HybridRel",
+        }, timeout=(3, 7))
+        response.raise_for_status()
+        links = [
+            (row.get("title", ""), row["url"])
+            for row in response.json().get("articles", [])
+            if row.get("url")
+        ]
+        return links, "Searched the news index and recent publisher feeds."
+    except requests.HTTPError as exc:
+        if exc.response is not None and exc.response.status_code == 429:
+            with GDELT_LOCK:
+                GD_NOT_BEFORE = monotonic() + 30
+        return [], "Searched recent publisher feeds. The news index was unavailable."
+    except (requests.RequestException, ValueError):
+        return [], "Searched recent publisher feeds. The news index was unavailable."
+
+
+def feed_items(url, params=None):
+    try:
+        with requests.get(url, params=params, timeout=(3, 5), stream=True) as response:
+            response.raise_for_status()
+            chunks = bytearray()
+            for chunk in response.iter_content(chunk_size=8192):
+                chunks.extend(chunk)
+                if len(chunks) > 700_000:
+                    return None
+        root = ElementTree.fromstring(chunks)
+        channel = root.find("channel")
+        if channel is None:
+            return None
+        return [
+            (item.findtext("title") or "", item.findtext("link") or "",
+             item.findtext("description") or "")
+            for item in channel.findall("item")
+        ]
+    except (requests.RequestException, ElementTree.ParseError):
+        return None
+
+
+def bing_news_items(query, outlets):
+    rows = feed_items(BING_NEWS, {"q": f"{query} {domain_filter(outlets, 'site')}", "format": "rss"})
+    if rows is None:
+        return None
+    articles = []
+    for title, link, summary in rows:
+        try:
+            parts = urlsplit(link)
+        except ValueError:
+            continue
+        if parts.hostname == "www.bing.com" and parts.path == "/news/apiclick.aspx":
+            link = parse_qs(parts.query).get("url", [""])[0]
+        articles.append((title, link, summary))
+    return articles
+
+
+def ranked_links(candidates, keywords, outlets):
+    ranked = {name: {} for name in outlets}
+    query_words = set(keywords[:10])
+    threshold = min(3, len(query_words) // 3 + 1)
+    for title, url, summary in candidates:
+        headline_hits = len(query_words.intersection(search_terms(title)))
+        total_hits = len(query_words.intersection(search_terms(title + " " + summary)))
+        if not headline_hits or total_hits < threshold:
+            continue
+        try:
+            url = normal_url(url)
+        except ArticleError:
+            continue
+        name = outlet_name(url)
+        if name not in ranked:
+            continue
+        score = headline_hits * 3 + total_hits
+        previous_score, _ = ranked[name].get(url, (0, ""))
+        if score > previous_score:
+            ranked[name][url] = (score, title)
+
+    best = [
+        [(title, url) for url, (_, title) in sorted(rows.items(), key=lambda item: -item[1][0])[:2]]
+        for rows in ranked.values()
+    ]
+    # Keep each outlet's best match ahead of the second matches.
+    return [rows[rank] for rank in range(2) for rows in best if len(rows) > rank]
+
+
+def discover(query, outlets):
+    keywords = search_terms(query)
+    if not keywords:
+        return Discovery([], "Enter English search terms or add article links.")
+    if not outlets:
+        return Discovery([])
+
+    query = " ".join(keywords[:5])
+    feeds = {url: name for name in outlets for url in OUTLETS[name].feeds}
+    available = set()
+    candidates = []
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        index_result = pool.submit(gdelt_search, query, outlets)
+        for url, result in zip(feeds, pool.map(feed_items, feeds)):
+            if result is not None:
+                available.add(feeds[url])
+                candidates.extend(result)
+        links, detail = index_result.result()
+    candidates.extend((title, url, "") for title, url in links)
+    ordered = ranked_links(candidates, keywords, outlets)
+    if not ordered:
+        fallback = bing_news_items(query, outlets)
+        if fallback is not None:
+            ordered = ranked_links(fallback, keywords, outlets)
+            detail = "Searched Bing News after the initial search returned no matches."
+        else:
+            detail = f"{detail} Bing News was unavailable."
+    return Discovery(ordered, detail, frozenset(set(outlets) - available))
+
+
+# Cache for fetched articles and model replies
+
+class Cache:
+    def __init__(self, path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.connect() as db:
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS cache ("
+                "key TEXT PRIMARY KEY, value TEXT NOT NULL, expires REAL NOT NULL)"
+            )
+            db.execute("DELETE FROM cache WHERE expires <= ?", (time(),))
+
+    @contextmanager
+    def connect(self):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            yield db
+
+    def get(self, key):
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT value FROM cache WHERE key = ? AND expires > ?", (key, time()),
+            ).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def put(self, key, value, seconds):
+        with self.connect() as db:
+            db.execute(
+                "INSERT INTO cache VALUES (?, ?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value, expires=excluded.expires",
+                (key, json.dumps(value, ensure_ascii=False), time() + seconds),
+            )
+
+    def article(self, url, title=""):
+        key = "article:v3:" + url
+        cached = self.get(key)
+        if cached is not None:
+            return Article(**cached)
+        article = read_article(url, title)
+        self.put(key, article.to_record(), 1800 if article.text else 120)
+        return article
