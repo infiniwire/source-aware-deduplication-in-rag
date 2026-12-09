@@ -1,0 +1,16 @@
+[theme]
+primaryColor = "#29533d"
+backgroundColor = "#fcfcf9"
+secondaryBackgroundColor = "#f0f2ed"
+textColor = "#243029"
+borderColor = "#b8c3b9"
+font = "system-ui, Segoe UI, sans-serif"
+baseRadius = "0.25rem"
+buttonRadius = "0.25rem"
+showWidgetBorder = true
+
+[browser]
+gatherUsageStats = false
+
+[client]
+toolbarMode = "minimal"
