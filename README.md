@@ -78,3 +78,47 @@ the filtering-gain plot from the model replies saved by your run, use:
 
 The report PDF is submitted separately.
 
+## News Check app
+
+News Check is a local demo that applies source filtering to news articles. It
+groups articles that may come from the same report and shows which excerpts
+Qwen used to check a claim.
+
+### Run locally on Windows
+
+Install Python 3.12 and download `Qwen3.5-4B-Q4_K_M.gguf`. The default launcher
+looks for it under `%USERPROFILE%\.cache\lm-studio\models\lmstudio-community\Qwen3.5-4B-GGUF\`.
+[Qwen3.5-4B GGUF model files](https://huggingface.co/lmstudio-community/Qwen3.5-4B-GGUF)
+
+From the project root, run these commands in PowerShell.
+
+```powershell
+py -3.12 -m venv news_app\.venv
+.\news_app\.venv\Scripts\python.exe -m pip install -r news_app\requirements.txt
+.\news_app\start.ps1
+```
+
+The launcher starts or reuses the local Qwen server. Once it is ready, open
+[News Check](http://127.0.0.1:8501). For other model endpoints, see the
+[app README](news_app/README.md).
+
+### Check a claim
+
+1. Enter a claim or an article URL and click **Check**. Open **Search options**
+   to choose outlets or add article links. Clear the outlets to use only the
+   links you enter.
+2. Read the quotes under **Evidence** and open the groups under **Sources**
+   to see which articles may share a report. Use **By outlet** to compare
+   coverage.
+3. Click **Compare before and after deduplication** to see both judgments
+   and which excerpts the app removed.
+
+The screenshot uses the claim “The B.C. Green Party says the return-to-office
+plan can add costs for utilities and furniture.” CTV News and iNFOnews both
+carried Canadian Press reporting. The filter kept six of the nine excerpts,
+and Qwen gave the same judgment before and after filtering.
+[CTV News](https://www.ctvnews.ca/vancouver/article/leaked-documents-say-bc-could-spend-at-least-20m-a-year-for-extra-office-space/)
+[iNFOnews](https://infonews.ca/news/8005061/leaked-documents-say-bc-could-spend-at-least-20m-a-year-for-extra-office-space/)
+[Daily Hive](https://dailyhive.com/vancouver/bc-conservatives-return-office-cost-millions)
+
+![News Check showing the claim, supporting quotes, source groups, and nine excerpts reduced to six](news_app/news-check-screenshot.jpg)
