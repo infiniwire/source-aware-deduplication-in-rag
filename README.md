@@ -1,6 +1,8 @@
-# RAG source filtering experiment
+# Selective Source-Aware Deduplication under Conflicting Evidence in RAG
 
-CS6180 M3 · Sheng Qin · Team 31
+**Sheng Qin**<br>
+Khoury College of Computer Sciences, Northeastern University<br>
+Supervised by Prof. Ryan Rad
 
 Open the [experiment notebook](RAG_Deduplication_Experiment.ipynb) to see the
 code, tables, and figures from the completed run. The notebook can also
